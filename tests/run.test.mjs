@@ -466,3 +466,85 @@ test('SyncEngine: 变更端点重置状态 & 僵尸 syncing 检测', async () =>
   assert.equal(SyncEngine.isStaleSyncing({ status: 'syncing', syncStartedAt: now - 120_000 }, now), true);
   assert.equal(SyncEngine.isStaleSyncing({ status: 'syncing', syncStartedAt: 0 }, now), true);
 });
+
+test('Background: 允许扩展标签页（manage.html）触发同步与重调度，拒绝网页 content script', async () => {
+  const listeners = [];
+  const alarmsCleared = [];
+  const extId = 'test-ext-id';
+  const chrome = {
+    runtime: {
+      id: extId,
+      getURL: p => `chrome-extension://${extId}/${p}`,
+      onInstalled: { addListener() {} },
+      onStartup: { addListener() {} },
+      onMessage: { addListener(fn) { listeners.push(fn); } },
+    },
+    contextMenus: { removeAll() {}, create() {}, onClicked: { addListener() {} } },
+    commands: { onCommand: { addListener() {} } },
+    alarms: {
+      async clear(name) { alarmsCleared.push(name); },
+      async get() { return null; },
+      create() {},
+      onAlarm: { addListener() {} },
+    },
+    storage: {
+      local: {
+        async get() { return {}; },
+        async set() {},
+      },
+      onChanged: { addListener() {} },
+    },
+  };
+
+  let syncCalls = 0;
+  const ctx = vm.createContext({
+    chrome,
+    importScripts() {},
+    Store: {},
+    SyncEngine: {
+      async getConfig() { return { enabled: false }; },
+      async syncNow(opts) { syncCalls++; return { ok: true, opts }; },
+    },
+    console,
+  });
+
+  const code = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
+  vm.runInContext(code, ctx, { filename: 'background.js' });
+  assert.equal(listeners.length, 1);
+  const onMsg = listeners[0];
+
+  // 1. 网页 content script（含 sender.tab，url 为 https://...）必须被拒绝
+  let webResponded = false;
+  const webRet = onMsg(
+    { type: 'edeli:sync-now', direction: 'force-pull' },
+    { id: extId, tab: { id: 1 }, url: 'https://evil.example.com/page' },
+    () => { webResponded = true; }
+  );
+  assert.equal(webRet, undefined);
+  assert.equal(webResponded, false);
+  assert.equal(syncCalls, 0);
+
+  // 2. 扩展自身标签页 manage.html（含 sender.tab，url 为 chrome-extension://...）必须被放行
+  const tabReply = await new Promise(resolve => {
+    const ret = onMsg(
+      { type: 'edeli:sync-now', direction: 'force-pull', reason: 'manual' },
+      { id: extId, tab: { id: 2 }, url: `chrome-extension://${extId}/manage.html#settings` },
+      resolve
+    );
+    assert.equal(ret, true);
+  });
+  assert.equal(tabReply.ok, true);
+  assert.equal(syncCalls, 1);
+
+  // 3. 扩展标签页触发 edeli:sync-reschedule 也必须被放行
+  const reschedReply = await new Promise(resolve => {
+    const ret = onMsg(
+      { type: 'edeli:sync-reschedule' },
+      { id: extId, tab: { id: 2 }, url: `chrome-extension://${extId}/manage.html` },
+      resolve
+    );
+    assert.equal(ret, true);
+  });
+  assert.equal(reschedReply.ok, true);
+  assert.ok(alarmsCleared.includes('edeli-sync-pull'));
+});

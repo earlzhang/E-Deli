@@ -210,7 +210,10 @@
         reason,
       });
     } catch (e) {
-      // 若 Service Worker 消息通道异常，自动在当前扩展页直接执行同步（共享 Web Locks 互斥）
+      res = null;
+    }
+    if (!res) {
+      // 若 Service Worker 消息通道异常或未返回有效响应，自动在当前扩展页直接执行同步（共享 Web Locks 互斥）
       res = await SyncEngine.syncNow({ direction, reason });
     }
     await renderSyncStatus();

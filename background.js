@@ -126,9 +126,18 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   }
 });
 
+const EXT_BASE_URL = chrome.runtime.getURL('');
+
+function isTrustedExtensionSender(sender) {
+  if (!sender || sender.id !== chrome.runtime.id) return false;
+  // 扩展自身页面（含打开在标签页中的 manage.html）的 sender.url 必以 chrome-extension://<id>/ 开头；
+  // 网页 content script 的 sender.url 为网页地址，即使同属本扩展也不能触发特权同步指令。
+  return typeof sender.url === 'string' && sender.url.startsWith(EXT_BASE_URL);
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // 纵深防御：仅接受来自扩展自身特权页面的同步控制指令，拒绝网页 content script 上下文
-  if (!sender || sender.id !== chrome.runtime.id || sender.tab) return;
+  if (!isTrustedExtensionSender(sender)) return;
   if (!msg || typeof msg.type !== 'string') return;
   if (msg.type === 'edeli:sync-now') {
     SyncEngine.syncNow({
